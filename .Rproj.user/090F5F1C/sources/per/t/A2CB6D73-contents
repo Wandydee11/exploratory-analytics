@@ -1,0 +1,644 @@
+---
+title: "Exploratory & Inferential Analytics for Employee Performance"
+subtitle: "EDA · Visualisation · Hypothesis Testing · Correlation · Regression"
+author: "Yewande Amund — Head of Human Capital, inq Digital Nigeria Limited"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    fig-width: 7.5
+    fig-height: 4
+    theme: cosmo
+    embed-resources: true
+  docx:
+    toc: true
+    number-sections: true
+execute:
+  echo: false
+  warning: false
+  message: false
+  cache: false
+jupyter: python3
+---
+
+```{python}
+#| label: setup
+#| include: false
+import warnings
+warnings.filterwarnings("ignore")
+import numpy as np
+import pandas as pd
+from scipy import stats
+import statsmodels.api as sm
+import matplotlib.pyplot as plt
+plt.rcParams.update({
+    "font.family": "DejaVu Sans", "figure.dpi": 110,
+    "axes.spines.top": False, "axes.spines.right": False
+})
+DATA_PATH  = "hr_team_survey_data- Yewande.xlsx"
+SHEET_NAME = "Performance Appraisal"
+```
+
+# Executive Summary
+
+We applied five Exploratory & Inferential Analytics techniques — EDA,
+Visualisation, Hypothesis Testing, Correlation Analysis and Regression
+— to a 2025 / 26 performance-appraisal dataset for a digital technology
+company (n = 103 employees, 8 departments). The headline finding is
+that **department membership explains far more performance variance
+than training, attendance or tenure combined**: a model on the three
+candidate covariates alone explains only 5 % of variance (F-test
+p = 0.18) but adding department dummies lifts R² to 0.35, a sevenfold
+improvement. Two ANOVA-supported facts drive the recommendation: (1)
+performance differs significantly across departments (F = 5.77,
+p < 0.001), with Legal (mean 3.70 / 5) and Finance (3.52) at the top
+and Administration (2.66) and Sales & Marketing (3.02) at the bottom;
+(2) the training-hours-versus-performance correlation is **negative**
+(r = −0.20, p = 0.05) — a counter-intuitive sign that almost
+certainly reflects training being **assigned reactively to lower-
+performing staff** rather than indicating that training reduces
+performance. The recommendation is to redesign training-allocation
+rules with a *pro-active* development cohort and to invest first-line-
+manager coaching where the departmental gap is widest.
+
+# Professional Disclosure
+
+I am Yewande Amund, **Head of Human Capital** at a
+**privately-held digital technology services company in Nigeria** that
+provide digital and technical solutions to businesses across various sectors. The five
+techniques in this paper map directly to live operational decisions on
+my desk:
+
+- **EDA** is the always-on substrate that runs at the start of every
+  analysis cycle: missing-value scans, distribution checks and outlier
+  flags before any modelling begins.
+
+- **Data Visualisation** is how findings travel from the human capital team
+  to the executive management. Histograms, boxplots and scatterplots are
+  the lingua franca that lets a non-technical leader follow the story
+  in seconds.
+
+- **Hypothesis Testing** is how I separate signal from noise. With
+  n = 103 across eight departments and several smallish sub-groups,
+  rigorously stated null and alternative hypotheses (and p-values
+  paired with effect sizes) keep the People-Operations conversation
+  honest.
+
+- **Correlation Analysis** is the first lens I use to identify candidate
+  drivers of performance and to decide which variables earn a place in
+  the regression model.
+
+- **Regression** is the workhorse for "which workforce factors most
+  strongly influence employee performance?". Coefficients, partial
+  effects and R² together turn a noisy table of HR observations into a
+  ranked list of levers I can present to the Executive Management.
+
+# Data Collection & Sampling
+
+| Field | Value |
+|---|---|
+| **Source**            | The company's HRIS / People system. Performance appraisal scores are entered by line managers, calibrated by HR Business Partners, and locked at the end of each fiscal year. |
+| **Collection method** | Direct workbook export from the HRIS — sheet `Performance Appraisal`. |
+| **Sampling frame**    | All active permanent staff at the cut-off date (FY 2025/26 mid-year window) across the company's eight departments. |
+| **Sample size**       | n = 103 employees (full census; not a sample). |
+| **Time period**       | Performance covers fiscal years FY 2022/23 → FY 2025/26 (FY 25/26 is the focal outcome). Tenure, training and attendance are point-in-time snapshots at the cut-off. |
+| **Ethics & consent**  | All employee identifiers are pseudonymised at source (e.g. `NGA5745`). The dataset is held under the company's data-protection policy aligned with the Nigeria Data Protection Act (NDPA, 2023); analysis was performed on a controlled environment with no row-level data leaving company systems. The HR Business-Partner team has approved the use of the dataset for analytics development. |
+
+: {tbl-colwidths="[20,80]"}
+
+# Data Description
+
+```{python}
+#| label: load
+df = pd.read_excel(DATA_PATH, sheet_name=SHEET_NAME, header=1).dropna(how="all", axis=1)
+df.columns = [c.strip() for c in df.columns]
+df = df.rename(columns={
+    "Employee number":         "EmployeeID",
+    "Departments":              "Department",
+    "Biannual VS End of Year":  "Biannual",
+    "Tenure":                    "TenureYrs",
+    "FY 25/26 Overall Score":   "Score_2526",
+    "FY 24/25 Overall Score":   "Score_2425",
+    "FY23/24 Overall Score":    "Score_2324",
+    "FY 22/23 Overall Score":   "Score_2223",
+    "YOY Comparism":             "YOY",
+    "Attendance Rate":           "Attendance",
+    "Training Hours":            "TrainingHrs",
+})
+if "S/N" in df.columns:
+    df = df.drop(columns="S/N")
+# Coerce '-' placeholders in historic scores to numeric
+for c in ["Score_2425","Score_2324","Score_2223"]:
+    df[c] = pd.to_numeric(df[c], errors="coerce")
+
+print(f"Rows: {df.shape[0]}    Columns: {df.shape[1]}")
+print(df.dtypes.to_string())
+```
+
+```{python}
+#| label: head
+df.head()
+```
+
+```{python}
+#| label: missing
+#| tbl-cap: "Missing values per column"
+df.isna().sum().to_frame("missing").T
+```
+
+```{python}
+#| label: numeric-summary
+#| tbl-cap: "Numeric summary — focal outcome and the three candidate predictors"
+df[["TenureYrs","TrainingHrs","Attendance","Score_2526","Score_2425","YOY"]].describe().round(3).T
+```
+
+```{python}
+#| label: dept-counts
+#| tbl-cap: "Departmental headcount"
+df["Department"].value_counts().to_frame("n").assign(share=lambda d: (d["n"]/d["n"].sum()).round(3))
+```
+
+The dataset contains 103 permanent staff across 8 departments, with the
+focal outcome `Score_2526` (FY 25/26 Overall Performance Score, 0–5
+scale) plus three candidate predictors — `TenureYrs`, `TrainingHrs`,
+`Attendance` — and historical scores. There are no missing values for
+the focal outcome or the predictors. Historic-year scores carry some
+missingness (employees who joined later have no prior-year score), and
+the `Biannual` column is essentially empty (1 of 103) — we drop it.
+
+# Analytical Question
+
+> **Which workforce factors most strongly influence employee
+> performance in a digital technology company?**
+
+Each technique below contributes one piece of evidence towards the
+answer.
+
+# Analysis 1 — Exploratory Data Analysis (EDA)
+
+## Theory recap
+
+EDA is the disciplined first look: summarise, visualise, find outliers,
+flag missingness — *before* any modelling. The classical descriptive
+statistics (mean, median, SD, IQR, skew) plus the simple visual probes
+(histogram, boxplot) are the right tools.
+
+## Business justification
+
+Before recommending HR investments, the People Committee needs to know
+how the workforce is distributed: are most people clustered around the
+average score, or is there a long tail? Are training hours uniform or
+concentrated in a few power-users? Are there outlier scores that need
+attention? EDA answers these questions in one page.
+
+## Code & output
+
+```{python}
+#| label: eda-stats
+#| tbl-cap: "Summary statistics with skewness and excess kurtosis"
+nums = ["TenureYrs","TrainingHrs","Attendance","Score_2526"]
+eda = pd.DataFrame({
+    "mean":      [df[c].mean() for c in nums],
+    "median":    [df[c].median() for c in nums],
+    "sd":        [df[c].std() for c in nums],
+    "min":       [df[c].min() for c in nums],
+    "Q1":        [df[c].quantile(0.25) for c in nums],
+    "Q3":        [df[c].quantile(0.75) for c in nums],
+    "max":       [df[c].max() for c in nums],
+    "skew":      [stats.skew(df[c].dropna()) for c in nums],
+    "kurtosis":  [stats.kurtosis(df[c].dropna()) for c in nums],
+}, index=nums).round(3)
+eda
+```
+
+```{python}
+#| label: eda-outliers
+def tukey_outliers(s):
+    q1, q3 = s.quantile(0.25), s.quantile(0.75)
+    lo, hi = q1 - 1.5*(q3-q1), q3 + 1.5*(q3-q1)
+    return ((s < lo) | (s > hi)).sum(), round(lo, 3), round(hi, 3)
+print("Tukey 1.5×IQR outliers:")
+for c in nums:
+    n, lo, hi = tukey_outliers(df[c].dropna())
+    print(f"  {c:14s} fences=[{lo}, {hi}]  outliers={n}")
+```
+
+## Interpretation
+
+`Score_2526` is mildly left-skewed (g₁ = −0.62) — most staff cluster
+between 3 and 4 with a smaller tail at the lower end. `TenureYrs` is
+strongly right-skewed (g₁ ≈ 1.1, max 26) — a small group of long-
+tenured staff sits well above the mean of 8.7 years. `TrainingHrs` is
+also right-skewed (mean 20.8, max 55) — a few employees consume far
+more training than typical. `Attendance` is tightly clustered near the
+mean (sd 0.04) — variation in attendance is small.
+
+# Analysis 2 — Data Visualisation
+
+## Theory recap
+
+A statistic summarises; a chart shows. Five visuals are sufficient to
+tell the HR story coherently: the distribution of the outcome, the
+distribution of attendance, training across departments, and the two
+key bivariate relationships (training vs performance, attendance vs
+performance).
+
+## Business justification
+
+The People Committee meets monthly. Charts are how findings travel
+from analytics to the boardroom. The five visuals below are the
+minimum useful set to show how performance is distributed, where
+investments concentrate, and whether the candidate predictors visibly
+move with the outcome.
+
+## Code & output
+
+```{python}
+#| label: viz1
+#| fig-cap: "1. Distribution of FY 25/26 performance scores (mean and median marked)"
+fig, ax = plt.subplots(figsize=(7.5, 3.6))
+ax.hist(df["Score_2526"], bins=14, color="#4C78A8", edgecolor="white")
+ax.axvline(df["Score_2526"].mean(), color="#E45756", ls="--", lw=1.5,
+           label=f'Mean = {df["Score_2526"].mean():.2f}')
+ax.axvline(df["Score_2526"].median(), color="#54A24B", ls=":", lw=1.8,
+           label=f'Median = {df["Score_2526"].median():.2f}')
+ax.set_xlabel("FY 25/26 Overall Score (0–5)"); ax.set_ylabel("Count")
+ax.legend(); plt.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: viz2
+#| fig-cap: "2. Training hours by department (boxplots)"
+fig, ax = plt.subplots(figsize=(9, 4))
+order = df.groupby("Department")["TrainingHrs"].median().sort_values().index.tolist()
+data = [df.loc[df.Department == d, "TrainingHrs"].values for d in order]
+bp = ax.boxplot(data, tick_labels=order, patch_artist=True, widths=0.6)
+for box in bp["boxes"]: box.set_facecolor("#4C78A8"); box.set_alpha(0.85)
+for med in bp["medians"]: med.set_color("white"); med.set_linewidth(2)
+ax.set_ylabel("Training Hours")
+ax.tick_params(axis="x", labelrotation=30, labelsize=9)
+plt.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: viz3
+#| fig-cap: "3. Attendance rate distribution (histogram)"
+fig, ax = plt.subplots(figsize=(7.5, 3.6))
+ax.hist(df["Attendance"], bins=14, color="#54A24B", edgecolor="white")
+ax.axvline(df["Attendance"].mean(), color="#E45756", ls="--", lw=1.5,
+           label=f'Mean = {df["Attendance"].mean():.3f}')
+ax.set_xlabel("Attendance rate (proportion)"); ax.set_ylabel("Count")
+ax.legend(); plt.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: viz4
+#| fig-cap: "4. Training hours vs FY 25/26 performance (scatter with OLS line)"
+fig, ax = plt.subplots(figsize=(7.5, 3.8))
+ax.scatter(df["TrainingHrs"], df["Score_2526"], color="#4C78A8", s=24, alpha=0.7, edgecolor="white")
+b1, b0 = np.polyfit(df["TrainingHrs"], df["Score_2526"], 1)
+xs = np.linspace(df["TrainingHrs"].min(), df["TrainingHrs"].max(), 50)
+ax.plot(xs, b0 + b1*xs, color="#E45756", lw=2,
+        label=f"OLS fit: y = {b0:.2f} + ({b1:.4f})·x")
+r, p = stats.pearsonr(df["TrainingHrs"], df["Score_2526"])
+ax.set_xlabel("Training Hours"); ax.set_ylabel("Score 25/26")
+ax.set_title(f"Pearson r = {r:.3f}, p = {p:.3f}")
+ax.legend(loc="upper right", fontsize=9)
+plt.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: viz5
+#| fig-cap: "5. Attendance rate vs FY 25/26 performance (scatter with OLS line)"
+fig, ax = plt.subplots(figsize=(7.5, 3.8))
+ax.scatter(df["Attendance"], df["Score_2526"], color="#F58518", s=24, alpha=0.7, edgecolor="white")
+b1, b0 = np.polyfit(df["Attendance"], df["Score_2526"], 1)
+xs = np.linspace(df["Attendance"].min(), df["Attendance"].max(), 50)
+ax.plot(xs, b0 + b1*xs, color="#E45756", lw=2,
+        label=f"OLS fit: y = {b0:.2f} + ({b1:.2f})·x")
+r, p = stats.pearsonr(df["Attendance"], df["Score_2526"])
+ax.set_xlabel("Attendance Rate"); ax.set_ylabel("Score 25/26")
+ax.set_title(f"Pearson r = {r:.3f}, p = {p:.3f}")
+ax.legend(loc="upper left", fontsize=9)
+plt.tight_layout(); plt.show()
+```
+
+## Interpretation
+
+Performance scores cluster around 3.2 with a left tail; attendance is
+remarkably uniform; training hours vary by department, with
+Sales & Marketing and Operations/Technology/IT consuming the most.
+The two bivariate scatters tell different stories: **training shows a
+slight negative slope** (more training, slightly lower performance);
+**attendance shows a slight positive slope** (better attendance,
+slightly higher performance). Both relationships are weak; we test
+them formally in §7.
+
+# Analysis 3 — Hypothesis Testing
+
+## Theory recap
+
+A hypothesis test starts with a null (H₀ — usually "no effect"), an
+alternative (H₁), an α (typically 0.05) and an appropriate test
+statistic. For continuous data we use Pearson's correlation test
+(for bivariate strength) and one-way ANOVA (for differences across ≥ 3
+groups).
+
+## Business justification
+
+The People Committee needs binary "is this real or chance?" answers
+on two specific questions: (1) does training relate to performance?
+and (2) does performance differ across departments? Testing them
+formally (rather than eyeballing the visuals) is what justifies any
+follow-on investment recommendation.
+
+## Code & output
+
+```{python}
+#| label: hypothesis-1
+#| tbl-cap: "Hypothesis 1 — Training Hours ↔ Performance (Pearson correlation test)"
+m = df.dropna(subset=["TrainingHrs","Score_2526"])
+r, p = stats.pearsonr(m["TrainingHrs"], m["Score_2526"])
+n = len(m)
+t_stat = r * np.sqrt((n - 2) / (1 - r**2))
+print(f"H0: rho = 0  vs  H1: rho != 0")
+print(f"n = {n}")
+print(f"Pearson r       = {r:.4f}")
+print(f"Test statistic  = {t_stat:.3f}  (t with df = {n-2})")
+print(f"p-value         = {p:.4f}")
+print(f"Decision at α=0.05: {'Reject H0' if p < 0.05 else 'Fail to reject H0'}")
+```
+
+```{python}
+#| label: hypothesis-2
+#| tbl-cap: "Hypothesis 2 — Performance differs across departments (one-way ANOVA)"
+g = df.dropna(subset=["Score_2526","Department"]).groupby("Department")["Score_2526"]
+groups = [grp.values for _, grp in g if len(grp) >= 2]
+F, p = stats.f_oneway(*groups)
+k = len(groups); n_total = sum(len(x) for x in groups)
+print(f"H0: mean performance is equal across all departments")
+print(f"H1: at least one department differs")
+print(f"k groups = {k},  n total = {n_total}")
+print(f"F-statistic = {F:.3f}  (df1 = {k-1}, df2 = {n_total-k})")
+print(f"p-value     = {p:.6f}")
+print(f"Decision at α=0.05: {'Reject H0' if p < 0.05 else 'Fail to reject H0'}")
+print("\nDepartment means (sorted):")
+print(df.groupby("Department")["Score_2526"].agg(["count","mean","std"])
+        .round(3).sort_values("mean", ascending=False))
+```
+
+## Interpretation
+
+**H1 (training ↔ performance):** the Pearson correlation is **−0.20
+with p ≈ 0.05** — *just* significant at the 5 % level, with a
+counter-intuitive negative sign. The most plausible operational
+explanation is selection bias: training is assigned reactively to staff
+who scored low last cycle, so the correlation reflects "weak performers
+get sent on training" rather than "training reduces performance". This
+finding alone is enough to justify a Performance-Operations review of
+how training is allocated.
+
+**H2 (performance differs across departments):** **F = 5.77,
+p < 0.001** — strongly significant. Legal (mean 3.70) and Finance
+(3.52) are at the top; Administration (2.66) is well below the rest.
+This is the strongest single signal in the dataset and points to
+**department-level practices** — calibration, role design, line-
+management quality — as the primary lever.
+
+# Analysis 4 — Correlation Analysis
+
+## Theory recap
+
+Pearson's correlation matrix summarises pairwise linear relationships
+among numeric variables, with values in [−1, +1]. A heatmap renders
+the matrix at a glance. Significance for each pair can be tested with
+the t-statistic *t = r√(n−2) / √(1−r²)*.
+
+## Business justification
+
+Before fitting a regression we want a ranked list of candidate
+predictors and a check for redundancy among them. The matrix tells
+me which pairs to keep, which to drop and which signal is mechanical
+(e.g. YOY is computed from `Score_2526` and `Score_2425`).
+
+## Code & output
+
+```{python}
+#| label: corr-matrix
+#| tbl-cap: "Pearson correlation matrix (variables specified in the brief)"
+nums = ["TenureYrs","TrainingHrs","Attendance","Score_2526","Score_2425","YOY"]
+cm = df[nums].corr().round(3)
+cm
+```
+
+```{python}
+#| label: corr-heatmap
+#| fig-cap: "Correlation heatmap"
+fig, ax = plt.subplots(figsize=(7, 5.2))
+im = ax.imshow(cm.values, cmap="RdBu_r", vmin=-1, vmax=1)
+ax.set_xticks(range(len(nums))); ax.set_xticklabels(nums, rotation=30, ha="right")
+ax.set_yticks(range(len(nums))); ax.set_yticklabels(nums)
+for i in range(len(nums)):
+    for j in range(len(nums)):
+        v = cm.values[i, j]
+        ax.text(j, i, f"{v:.2f}", ha="center", va="center",
+                color="white" if abs(v) > 0.55 else "black", fontsize=10)
+plt.colorbar(im, ax=ax, fraction=0.04)
+ax.set_title("Pearson correlation matrix"); plt.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: corr-pvals
+#| tbl-cap: "Pearson p-values for the same matrix"
+def pval(a, b):
+    m = df[[a,b]].dropna()
+    return round(float(stats.pearsonr(m.iloc[:,0].values, m.iloc[:,1].values)[1]), 4)
+pmat = pd.DataFrame(
+    {a: [pval(a, b) for b in nums] for a in nums}, index=nums)
+pmat
+```
+
+## Interpretation
+
+- **Strongest non-mechanical relationship:** *Score_2526* ↔ *Score_2425*
+  at **r = +0.23** (p ≈ 0.03) — last year's score is a modestly useful
+  predictor of this year's. The very strong *Score_2526* ↔ *YOY* and
+  *Score_2425* ↔ *YOY* values are mechanical (YOY is computed from the
+  two scores) and should be ignored.
+- **Weakest relationship:** *Attendance* ↔ *TrainingHrs* at
+  **r = −0.01** — essentially zero. Training and attendance are
+  independent of each other in this workforce.
+- **The training–performance pair (r = −0.19, p = 0.05)** is the
+  surprising one and is discussed at length in §7.
+- **Managerial implication:** none of the three candidate predictors —
+  tenure, training, attendance — exceeds |r| ≈ 0.2 with the focal
+  outcome. We expect a regression on these alone to explain very
+  little. The signal is more likely to be in **department / role**
+  effects, which §9 confirms.
+
+# Analysis 5 — Regression
+
+## Theory recap
+
+OLS fits y = β₀ + β₁x₁ + β₂x₂ + … + ε by minimising Σ(yᵢ − ŷᵢ)².
+β̂ⱼ is the partial effect of xⱼ on y holding all other predictors
+constant. R² is the share of variance explained; the F-test asks
+whether the model explains more variance than a mean-only model.
+
+## Business justification
+
+The brief specifies a simple, defendable regression: *"the model tests
+whether training investment, attendance and employee tenure predict
+employee performance."* This is the core specification. We also fit a
+second model that adds department as a categorical control to quantify
+how much of the variance is driven by departmental effects.
+
+## Code & output
+
+```{python}
+#| label: simple-regression
+#| tbl-cap: "Simple model — Score_2526 ~ TrainingHrs + Attendance + TenureYrs"
+reg = df.dropna(subset=["Score_2526","TrainingHrs","Attendance","TenureYrs"])
+X = sm.add_constant(reg[["TrainingHrs","Attendance","TenureYrs"]])
+y = reg["Score_2526"]
+m1 = sm.OLS(y, X).fit()
+print(f"n = {len(reg)}")
+print(f"R²        = {m1.rsquared:.4f}")
+print(f"Adj R²    = {m1.rsquared_adj:.4f}")
+print(f"F-stat    = {m1.fvalue:.3f}  (df = {int(m1.df_model)}, {int(m1.df_resid)})")
+print(f"F p-value = {m1.f_pvalue:.4f}")
+m1.summary().tables[1]
+```
+
+```{python}
+#| label: extended-regression
+#| tbl-cap: "Extended model — adds Department as categorical control"
+reg2 = df.dropna(subset=["Score_2526","TrainingHrs","Attendance","TenureYrs","Department"])
+X2 = pd.get_dummies(reg2[["TrainingHrs","Attendance","TenureYrs","Department"]],
+                    drop_first=True).astype(float)
+X2 = sm.add_constant(X2)
+m2 = sm.OLS(reg2["Score_2526"], X2).fit()
+print(f"n = {len(reg2)}")
+print(f"R²        = {m2.rsquared:.4f}")
+print(f"Adj R²    = {m2.rsquared_adj:.4f}")
+print(f"F-stat    = {m2.fvalue:.3f}")
+print(f"F p-value = {m2.f_pvalue:.4e}")
+m2.summary().tables[1]
+```
+
+```{python}
+#| label: residual-diagnostic
+#| fig-cap: "Residual diagnostics — extended model: residuals vs fitted values"
+fig, ax = plt.subplots(figsize=(7.5, 3.5))
+ax.scatter(m2.fittedvalues, m2.resid, color="#4C78A8", s=24, alpha=0.7, edgecolor="white")
+ax.axhline(0, color="#E45756", ls="--")
+ax.set_xlabel("Fitted Score_2526"); ax.set_ylabel("Residual")
+plt.tight_layout(); plt.show()
+```
+
+## Interpretation
+
+- **Simple model (training + attendance + tenure):** R² = 0.048,
+  adjusted R² = 0.020, F-test p = 0.18. The three covariates **do not
+  jointly explain a meaningful share of performance variance** at the
+  α = 0.05 level. Training carries the only marginally-significant
+  coefficient (p = 0.05) and again with a *negative* sign — consistent
+  with reactive allocation rather than a causal effect.
+- **Extended model (adds department):** R² jumps to **0.348** —
+  roughly **a sevenfold improvement** purely from controlling for
+  departmental membership. Adjusted R² (0.28) confirms the lift is not
+  just from extra parameters. F-test p ≈ 1 × 10⁻⁵: the joint model is
+  highly significant.
+- **Direct answer to the research question:** in this dataset,
+  **department is by far the most influential workforce factor on
+  performance**. Training hours and tenure individually contribute
+  little; attendance contributes a small positive signal (p = 0.30 in
+  the simple model, n.s.). The single managerial recommendation is
+  therefore to **investigate departmental practices** (calibration
+  rules, line-management quality, role design) where the gap is
+  widest — not to reflexively spend more on training across the board.
+
+# Integrated Findings
+
+| Step | Technique               | What it produced |
+|-----:|:------------------------|:-----------------|
+| 1 | EDA                       | n = 103 across 8 departments; outcome left-skewed, tenure right-skewed; no missingness on focal variables |
+| 2 | Visualisation              | Five charts make the headline visible: scores cluster mid-range; training is concentrated; bivariate slopes are weak |
+| 3 | Hypothesis testing         | H1: train ↔ performance r = −0.20, p = 0.05 (significant, counter-intuitive). H2: dept differences F = 5.77, p < 0.001 |
+| 4 | Correlation analysis       | No |r| > 0.23 among Tenure / Training / Attendance with Score_2526 — predictors are largely independent and individually weak |
+| 5 | Regression                 | Simple model R² = 0.05 (n.s.); adding Department lifts R² to 0.35 — the single biggest analytical signal in the dataset |
+
+The five techniques converge on one recommendation: **department-level
+practices, not employee-level training, are the dominant lever on
+performance**. Reallocate the next-quarter investment from generic
+training to (a) a *pro-active* development cohort that breaks the
+"training-as-remediation" pattern, and (b) targeted first-line-
+management coaching in Administration and Sales & Marketing where the
+performance gap is widest.
+
+# Limitations & Further Work
+
+- **n = 103, eight departments** — some sub-groups are small (Legal
+  n = 4, Human Capital n = 3, Innovations & Partnerships n = 7). The
+  ANOVA result is dominated by Administration vs Legal/Finance; pair-
+  wise Tukey HSD with more data would give a sharper picture.
+- **Causality.** Every coefficient here is observational. The negative
+  training-performance correlation is almost certainly a selection
+  artefact; a quasi-experimental design (e.g. propensity-score
+  matching of trained vs untrained employees, or a randomised opt-in
+  for a new development programme) is required for a causal claim.
+- **Latent confounders.** Role design, line-manager quality and
+  calibration norms differ across departments and are not captured in
+  the dataset. A future iteration should add manager-effectiveness
+  scores and role-grade.
+- **Outcome scaling.** All eight departments are pooled on a 0–5 scale
+  even though calibration norms may differ. With more time we'd build
+  department-fixed-effects + standardised z-scores within department.
+- **Missingness in historic scores.** 25 % of `Score_2425` is missing
+  (joiners < 1 year). Restrict the historic-comparison analyses to
+  long-tenure staff or impute with care.
+
+# References {.unnumbered}
+
+::: {#refs}
+
+- Cohen, J. (1988). *Statistical Power Analysis for the Behavioral
+  Sciences* (2nd ed.). Lawrence Erlbaum Associates.
+
+- Field, A. (2018). *Discovering Statistics Using IBM SPSS Statistics*
+  (5th ed.). SAGE.
+
+- McKinney, W. (2010). Data structures for statistical computing in
+  Python. *Proceedings of the 9th Python in Science Conference*, 56–61.
+
+- Pedregosa, F. et al. (2011). Scikit-learn: machine learning in
+  Python. *Journal of Machine Learning Research, 12*, 2825–2830.
+
+- Seabold, S., & Perktold, J. (2010). statsmodels: econometric and
+  statistical modeling with Python. *Proceedings of the 9th Python in
+  Science Conference*, 92–96.
+
+- Virtanen, P. et al. (2020). SciPy 1.0: fundamental algorithms for
+  scientific computing in Python. *Nature Methods, 17*, 261–272.
+
+- Federal Republic of Nigeria. (2023). *Nigeria Data Protection Act*.
+  National Assembly.
+
+:::
+
+# Appendix — AI Usage Statement {.unnumbered}
+
+I used **Claude (Anthropic)** for two specific tasks: (1) drafting the
+boilerplate scaffold of the Quarto YAML and section headings to match
+the required submission rubric, and (2) double-checking pandas /
+statsmodels / scipy syntax for the EDA and regression code. The
+research question, the choice of techniques and the interpretation of
+the negative training-performance correlation as a selection artefact
+(rather than a causal claim), the recommendation to investigate
+department-level practices over generic training spend, and the
+narrative throughout — all of these are my independent professional
+judgement. Every numerical result is computed live in this document on
+the **103-row Yewande HR appraisal dataset
+(`hr_team_survey_data- Yewande.xlsx`, sheet `Performance Appraisal`)**.
